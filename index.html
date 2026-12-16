@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CV Resume Extractor</title>
+  <title>Extractor de Currículums (CV)</title>
   <style>
     :root {
       --bg: #f4f6fb;
@@ -35,6 +35,12 @@
       border-radius: 14px;
       padding: 32px;
       box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+    }
+    .logo {
+      display: block;
+      max-height: 54px;
+      width: auto;
+      margin-bottom: 18px;
     }
     h1 { margin: 0 0 8px; font-size: 1.6rem; }
     p.description { margin: 0 0 24px; color: var(--muted); line-height: 1.5; }
@@ -115,31 +121,32 @@
 </head>
 <body>
   <main class="card">
-    <h1>CV Resume Extractor</h1>
+    <img src="jh.png" alt="Logo" class="logo">
+    <h1>Extractor de Currículums (CV)</h1>
     <p class="description">
-      Upload up to 25 PDF resumes. Ollama will extract candidate details and generate one downloadable CSV row per resume.
+      Sube hasta 25 currículums en PDF. Ollama extraerá los datos de los candidatos y generará una fila descargable en CSV por cada currículum.
     </p>
 
     <form id="resumeForm" novalidate>
-      <label for="resumes">PDF Resume Files</label>
+      <label for="resumes">Archivos PDF de Currículums</label>
       <label class="dropzone" id="dropzone" for="resumes">
-        <div><strong>Click to choose</strong> or drag PDF files here</div>
-        <div class="hint">PDF only · max 25 files</div>
+        <div><strong>Haz clic para elegir</strong> o arrastra los archivos PDF aquí</div>
+        <div class="hint">Solo PDF · máx. 25 archivos</div>
         <input type="file" id="resumes" name="resumes" accept=".pdf,application/pdf" multiple>
       </label>
       <ul class="file-list" id="fileList"></ul>
 
-      <button type="submit" class="submit" id="submitBtn" disabled>Extract Candidates</button>
+      <button type="submit" class="submit" id="submitBtn" disabled>Extraer Candidatos</button>
     </form>
 
     <div id="status" class="status" role="status" aria-live="polite"></div>
   </main>
 
   <script>
-    // ==== CONFIGURE THIS ====
+    // ==== CONFIGURAR AQUÍ ====
     const WEBHOOK_URL = "https://gladly-backside-carded.ngrok-free.dev/webhook/resumes";
     const MAX_FILES = 25;
-    // ========================
+    // =========================
 
     const form = document.getElementById("resumeForm");
     const input = document.getElementById("resumes");
@@ -149,6 +156,7 @@
     const statusBox = document.getElementById("status");
 
     let selectedFiles = [];
+    let timerInterval = null;
 
     function showStatus(type, html) {
       statusBox.className = `status show ${type}`;
@@ -176,11 +184,11 @@
       const invalid = incoming.filter(f => !isPdf(f));
 
       if (invalid.length) {
-        showStatus("error", `Only PDF files are allowed. Rejected: ${invalid.map(f => escapeHtml(f.name)).join(", ")}`);
+        showStatus("error", `Solo se permiten archivos PDF. Rechazados: ${invalid.map(f => escapeHtml(f.name)).join(", ")}`);
         return;
       }
       if (incoming.length > MAX_FILES) {
-        showStatus("error", `You selected ${incoming.length} files. The maximum is ${MAX_FILES} resumes per submission.`);
+        showStatus("error", `Seleccionaste ${incoming.length} archivos. El máximo es de ${MAX_FILES} currículums por envío.`);
         return;
       }
 
@@ -190,7 +198,7 @@
 
     function renderFileList() {
       fileList.innerHTML = "";
-      selectedFiles.forEach((file, index) => {
+      selectedFiles.forEach((file) => {
         const li = document.createElement("li");
         const name = document.createElement("span");
         name.className = "name";
@@ -224,12 +232,22 @@
     form.addEventListener("submit", async e => {
       e.preventDefault();
       if (!selectedFiles.length) {
-        showStatus("error", "Please upload at least one PDF resume.");
+        showStatus("error", "Por favor, sube al menos un currículum en PDF.");
         return;
       }
 
       submitBtn.disabled = true;
-      showStatus("info", `<span class="spinner"></span>Processing ${selectedFiles.length} resume(s) with Ollama. This may take a while...`);
+      let seconds = 0;
+      const fileCount = selectedFiles.length;
+
+      showStatus("info", `<span class="spinner"></span>Procesando ${fileCount} currículum(s) con Ollama. Esto puede tardar un momento... (<span id="elapsedSeconds">0</span>s)`);
+
+      clearInterval(timerInterval);
+      timerInterval = setInterval(() => {
+        seconds++;
+        const counterEl = document.getElementById("elapsedSeconds");
+        if (counterEl) counterEl.textContent = seconds;
+      }, 1000);
 
       const formData = new FormData();
       selectedFiles.forEach(file => formData.append("resumes", file, file.name));
@@ -242,23 +260,24 @@
 
         if (!response.ok) {
           const errorText = await response.text().catch(() => "");
-          throw new Error(errorText || `Request failed with status ${response.status}`);
+          throw new Error(errorText || `La solicitud falló con el estado ${response.status}`);
         }
 
         const blob = await response.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = "candidate_resumes.csv";
+        a.download = "candidatos_cv.csv";
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
 
-        showStatus("success", "Your candidate spreadsheet has been generated and is downloading.");
+        showStatus("success", `Tu hoja de cálculo de candidatos se ha generado en ${seconds}s y se está descargando.`);
       } catch (err) {
-        showStatus("error", `Something went wrong: ${escapeHtml(err.message)}`);
+        showStatus("error", `Algo salió mal: ${escapeHtml(err.message)}`);
       } finally {
+        clearInterval(timerInterval);
         submitBtn.disabled = selectedFiles.length === 0;
       }
     });
