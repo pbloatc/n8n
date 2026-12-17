@@ -139,14 +139,19 @@
     h1 { color:#082f57; }
     :root { --accent:#11635f; --accent-hover:#0b514e; }
     @media (max-width:460px) { .card {padding:22px;} h1 {font-size:1.33rem;} }
+    .brand{font-weight:800;letter-spacing:.12em;color:#11635f;font-size:.86rem;margin-bottom:10px}
+    #buildJSON{font:13px monospace;width:100%;min-height:85px;resize:vertical;border:1px solid #9cb5c3;border-radius:6px;padding:9px}
+    #recoveryMsg{font-size:.91rem;color:#174d72;margin-top:8px;line-height:1.45}
+    .actions button[hidden]{display:none}
   </style>
 </head>
 <body>
   <main class="card">
-    <img src="https://jobhunters.org/postulaciones/assets/img/header-jobhunters.png" alt="Job Hunters Logo" class="logo">
+    <div id="brand" class="brand">JOB HUNTERS</div>
+    <template id="logoTemplate"><img src="https://jobhunters.org/postulaciones/assets/img/header-jobhunters.png" alt="Job Hunters Logo" class="logo"></template>
     <h1>Extractor de currículums</h1>
     <p class="description">
-      Sube hasta 25 PDF. Recibirás un CSV con una fila por postulante. Si quieres revisar los datos con filtros y texto ajustado, también puedes descargar una copia en Excel.
+      Elige hasta 25 PDF. Se procesan uno a uno y se descargan juntos en un CSV con una fila por postulante. Si quieres revisar los datos con filtros y texto ajustado, también puedes descargar una copia en Excel.
     </p>
 
     <form id="resumeForm" novalidate>
@@ -168,17 +173,33 @@
 
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <div class="actions">
+      <button id="partial" type="button" hidden>Descargar CSV parcial</button>
       <button id="saveCSV" type="button" hidden>Volver a descargar CSV</button>
       <button id="saveExcel" type="button" hidden>Descargar Excel ordenado</button>
     </div>
     <details>
+      <summary>Recuperar CSV desde n8n</summary>
+      <p>Abre la ejecución terminada, entra en Build Candidate Spreadsheet (CSV) y copia todo el contenido de OUTPUT en la pestaña JSON. Pégalo aquí. La recuperación se hace en este navegador, sin enviar datos ni ejecutar Ollama.</p>
+      <label for="buildJSON">Salida de Build</label>
+      <textarea id="buildJSON" autocomplete="off" spellcheck="false" placeholder="Pega aquí el JSON completo"></textarea>
+      <div class="actions"><button id="recover" type="button">Recuperar y descargar CSV</button></div>
+      <div id="recoveryMsg" role="status"></div>
+    </details>
+    <details>
       <summary>Convertir un CSV existente a Excel</summary>
-      <p>Elige un CSV guardado del extractor v4. El navegador descargará una copia en Excel con cuatro hojas. El CSV original se conserva en tu equipo.</p>
+      <p>Elige un CSV guardado del extractor v4 o v5. El navegador descargará una copia en Excel con cuatro hojas. El CSV original se conserva en tu equipo.</p>
       <input type="file" id="csvLocal" accept=".csv,text/csv" aria-label="Elegir CSV del extractor">
     </details>
   </main>
 
   <script>
+    // Sin solicitudes externas al abrir el archivo local para recuperar un CSV.
+    if(location.protocol==='https:'){
+      const logo=document.getElementById('logoTemplate').content.firstElementChild.cloneNode(true);
+      logo.onload=()=>{document.getElementById('brand').hidden=true;};
+      document.getElementById('brand').after(logo);
+      logo.onerror=()=>logo.remove();
+    }
     // ==== CONFIGURAR AQUÍ ====
     const WEBHOOK_URL = "https://gladly-backside-carded.ngrok-free.dev/webhook/resumes";
     const MAX_FILES = 25;
@@ -254,7 +275,7 @@
         name.textContent = file.name;
         name.title = file.name;
         const size = document.createElement("span");
-        size.textContent = `${(file.size / 1024).toFixed(0)} KB`;
+        size.textContent = completed.has(file) ? "Listo" : `${(file.size / 1024).toFixed(0)} KB`;
         const remove = document.createElement("button");
         remove.type = "button";
         remove.className = "remove";
@@ -263,6 +284,7 @@
         remove.disabled = busy;
         remove.addEventListener("click", () => {
           if (busy) return;
+          completed.delete(file);
           selectedFiles.splice(index,1);
           selectionNote.textContent = "";
           renderFileList();
@@ -276,10 +298,12 @@
       clearAll.disabled = busy;
       submitBtn.disabled = busy || !total;
       submitBtn.textContent = "Extraer y descargar CSV";
+      refreshBatch();
     }
 
     clearAll.addEventListener("click", () => {
       if (busy) return;
+      completed.clear();
       selectedFiles = [];
       selectionNote.textContent = "";
       renderFileList();
@@ -331,7 +355,7 @@ function leerCSV(data){
     throw Error('La respuesta no contiene una tabla CSV completa. Revisa el último nodo de n8n.');
   }
   const required=['Nombre completo','Correo electrónico','Teléfono','Años_experiencia','Archivo original'];
-  if(required.some(name=>!h.includes(name)))throw Error('Faltan encabezados de la versión 4. Comprueba el nodo Build y publica el flujo actualizado.');
+  if(required.some(name=>!h.includes(name)))throw Error('Faltan los encabezados del extractor v4 o v5. Comprueba el nodo Build y publica el flujo actualizado.');
   if(h.some(t=>/^(?:confianza|anios_experiencia|tiempo trabajado)$/i.test(t)))throw Error('El archivo usa una versión anterior del extractor.');
   return result;
 }
@@ -524,7 +548,7 @@ function hacerExcel(plan){
     }
     function bloquear(active){
       busy=active;
-      input.disabled=localCsv.disabled=active;
+      input.disabled=localCsv.disabled=recover.disabled=active;
       renderFileList();
       dropzone.setAttribute('aria-disabled',String(active));
     }
@@ -582,34 +606,120 @@ function hacerExcel(plan){
       finally{localCsv.value='';bloquear(false);}
     });
 
+    // Solo en memoria mientras la pestaña permanezca abierta.
+    const completed=new Map();
+    const pasteData=document.getElementById('buildJSON');
+    const recover=document.getElementById('recover');
+    const recoveryMsg=document.getElementById('recoveryMsg');
+    const partial=document.getElementById('partial');
+    function readBuild(raw){
+      let item=String(raw).trim();
+      if(!item)throw Error('Pega la salida completa de Build en la pestaña JSON.');
+      if(/^[\[{"\u201c]/.test(item)&&!/^"Nombre completo"/.test(item)){
+        try{item=JSON.parse(item);}
+        catch{throw Error('Copia el JSON completo de OUTPUT, sin recortar el contenido.');}
+      }
+      if(Array.isArray(item)){
+        if(item.length!==1)throw Error('Se espera la salida de Build, que contiene un solo elemento con el CSV.');
+        item=item[0];
+      }
+      const obj=item?.json??item;
+      const csv=typeof obj==='string'?obj:obj?.csv;
+      if(typeof csv!=='string')throw Error('Falta el campo csv. Copia OUTPUT del nodo Build Candidate Spreadsheet (CSV).');
+      const data=leerCSV(csv);
+      if(obj?.totalCandidates!=null&&Number(obj.totalCandidates)!==data.length-1)throw Error('La cantidad de registros no coincide con el total del nodo Build.');
+      return data;
+    }
+    function csvTable(table){
+      const field=value=>{
+        let s=String(value??'');
+        if(/^\s*[=+@-]/.test(s))s="'"+s;
+        return /[;"\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+      };
+      return '\uFEFF'+table.map(row=>row.map(field).join(';')).join('\r\n');
+    }
+    function combine(tables){
+      // Alinear por encabezado evita mezclar formaciones con empleos cuando varía su cantidad.
+      const names=[...new Set(tables.flatMap(t=>t[0]))];
+      const order=['Cargo','Empresa','Fecha de ingreso','Fecha de salida','Duración','Responsabilidades y funciones','Formación académica','Institución','Fecha de egreso'];
+      function rank(name){
+        const match=name.match(/^(.+) (\d+)$/);
+        if(!match||!order.includes(match[1]))return 0;
+        const pos=order.indexOf(match[1]);
+        return (pos>=6?10000000:0)+Number(match[2])*10+pos;
+      }
+      names.sort((a,b)=>rank(a)-rank(b));
+      const rows=tables.flatMap(([head,...records])=>{
+        const ids=new Map(head.map((x,i)=>[x,i]));
+        return records.map(r=>names.map(n=>ids.has(n)?r[ids.get(n)]:''));
+      });
+      return [names,...rows];
+    }
+    recover.addEventListener('click',()=>{
+      if(busy)return;
+      try{
+        const data=readBuild(pasteData.value);
+        prepararArchivo(csvTable(data),data.length-1);
+        pasteData.value='';
+        recoveryMsg.textContent='CSV recuperado. Filas de postulantes: '+(data.length-1)+'. Puedes descargar también el Excel.';
+      }catch(err){recoveryMsg.textContent=err.message;}
+    });
+    function refreshBatch(){
+      const done=selectedFiles.filter(f=>completed.has(f)).length;
+      partial.hidden=!done||done===selectedFiles.length;
+      partial.textContent='Descargar CSV parcial ('+done+' de '+selectedFiles.length+')';
+      if(done&&!busy)submitBtn.textContent='Continuar con los PDF pendientes';
+    }
+    partial.addEventListener('click',()=>{
+      const ready=selectedFiles.filter(f=>completed.has(f)).map(f=>completed.get(f));
+      if(ready.length)descargar(new Blob([csvTable(combine(ready))],{type:'text/csv;charset=utf-8'}),'candidatos_parcial.csv');
+    });
     form.addEventListener('submit',async e=>{
       e.preventDefault();
       if(!selectedFiles.length||busy)return;
       limpiarDescargas();
-      selectionNote.textContent = "";
+      selectionNote.textContent='';
+      recoveryMsg.textContent='';
       bloquear(true);
-      const count=selectedFiles.length;
-      let seconds=0;
-      showStatus('info','<span class="spinner"></span>Procesando '+count+' PDF con Ollama… <span id="elapsedSeconds">0</span> s');
-      timerInterval=setInterval(()=>{
-        const counter=document.getElementById('elapsedSeconds');
-        if(counter)counter.textContent=String(++seconds);
-      },1000);
+      const files=selectedFiles.slice();
+      let seconds=0,current=0;
+      function progress(){
+        const el=document.getElementById('elapsedSeconds');
+        if(el)el.textContent=String(seconds);
+      }
+      timerInterval=setInterval(()=>{seconds++;progress()},1000);
       try{
-        const formData=new FormData();
-        selectedFiles.forEach(file=>formData.append('resumes',file,file.name));
-        const response=await fetch(WEBHOOK_URL,{method:'POST',body:formData});
-        if(!response.ok)throw Error('El servidor respondió con el código '+response.status+'. Comprueba la última ejecución en n8n y la URL de producción del webhook.');
-        const text=await response.text();
-        if(/^\s*</.test(text))throw Error('Llegó una página web. Verifica la URL del webhook y el encabezado Content-Type del último nodo.');
-        prepararArchivo(text,count);
-        // Solo vaciar tras una respuesta válida. Un error conserva la selección para reintentar.
+        for(const [i,file] of files.entries()){
+          if(completed.has(file))continue;
+          current=i+1;
+          seconds=0;
+          showStatus('info','<span class="spinner"></span>PDF '+current+' de '+files.length+' · '+escapeHtml(file.name)+' · <span id="elapsedSeconds">0</span> s');
+          const body=new FormData();
+          body.append('resumes',file,file.name);
+          let response,text;
+          try{
+            response=await fetch(WEBHOOK_URL,{method:'POST',body});
+            if(!response.ok)throw Error('HTTP '+response.status+'. Consulta la ejecución en n8n.');
+            text=await response.text();
+          }catch(err){
+            if(err.name!=='TypeError')throw err;
+            throw Error('El navegador no recibió una respuesta completa. Revisa Executions en n8n antes de reenviar este PDF. Si terminó en verde, puedes recuperar el CSV desde Build.');
+          }
+          if(/^\s*</.test(text))throw Error('Llegó una página web. Revisa el webhook y el encabezado Content-Type.');
+          const data=leerCSV(text);
+          if(data.length!==2)throw Error('Se esperaba una sola fila de datos para este PDF. Revisa Build.');
+          completed.set(file,data);
+          renderFileList();
+        }
+        const merged=combine(files.map(file=>completed.get(file)));
+        prepararArchivo(csvTable(merged),files.length);
         selectedFiles=[];
+        completed.clear();
       }catch(err){
-        showStatus('error',err.name==='TypeError'?'No se pudo completar la solicitud. Verifica la conexión con n8n y la dirección pública del webhook.':escapeHtml(err.message));
+        const n=files.filter(f=>completed.has(f)).length;
+        showStatus('error','PDF '+current+' de '+files.length+'. '+escapeHtml(err.message)+' Completados: '+n+'. Mantén esta pestaña abierta para conservar los resultados.');
       }finally{clearInterval(timerInterval);bloquear(false);}
     });
-
     const styleXML="<?xml version='1.0' encoding='UTF-8'?>\n<x:styleSheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:numFmts count=\"1\"><x:numFmt numFmtId=\"200\" formatCode=\"yyyy-mm-dd\"/></x:numFmts><x:fonts count=\"9\"><x:font><x:sz val=\"11\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:sz val=\"10\"/><x:color rgb=\"FF183A52\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:b/><x:sz val=\"14\"/><x:color rgb=\"FF082F57\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:b/><x:sz val=\"10\"/><x:color rgb=\"FF082F57\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:i/><x:sz val=\"10\"/><x:color rgb=\"FF465E72\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:b/><x:sz val=\"10\"/><x:color rgb=\"FFFFFFFF\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:b/><x:sz val=\"10\"/><x:color rgb=\"FF11635F\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:b/><x:sz val=\"10\"/><x:color rgb=\"FF374977\"/><x:name val=\"Helvetica Neue\"/></x:font><x:font><x:b/><x:sz val=\"10\"/><x:color rgb=\"FF2E5984\"/><x:name val=\"Helvetica Neue\"/></x:font></x:fonts><x:fills count=\"8\"><x:fill><x:patternFill patternType=\"none\"/></x:fill><x:fill><x:patternFill patternType=\"gray125\"/></x:fill><x:fill><x:patternFill patternType=\"solid\"><x:fgColor rgb=\"FF082F57\"/></x:patternFill></x:fill><x:fill><x:patternFill patternType=\"solid\"><x:fgColor rgb=\"FF11635F\"/></x:patternFill></x:fill><x:fill><x:patternFill patternType=\"solid\"><x:fgColor rgb=\"FFFFFFFF\"/></x:patternFill></x:fill><x:fill><x:patternFill patternType=\"solid\"><x:fgColor rgb=\"FFF0F5FA\"/></x:patternFill></x:fill><x:fill><x:patternFill patternType=\"solid\"><x:fgColor rgb=\"FF374977\"/></x:patternFill></x:fill><x:fill><x:patternFill patternType=\"solid\"><x:fgColor rgb=\"FF2E5984\"/></x:patternFill></x:fill></x:fills><x:borders count=\"8\"><x:border><x:left/><x:right/><x:top/><x:bottom/><x:diagonal/></x:border><x:border><x:left/><x:right/><x:top/><x:bottom style=\"thin\"><x:color rgb=\"FF86ACC4\"/></x:bottom><x:diagonal/></x:border><x:border><x:left/><x:right style=\"thin\"><x:color rgb=\"FFFFFFFF\"/></x:right><x:top/><x:bottom/><x:diagonal/></x:border><x:border><x:left style=\"thin\"><x:color rgb=\"FFFFFFFF\"/></x:left><x:right style=\"thin\"><x:color rgb=\"FFFFFFFF\"/></x:right><x:top/><x:bottom/><x:diagonal/></x:border><x:border><x:left style=\"thin\"><x:color rgb=\"FFFFFFFF\"/></x:left><x:right/><x:top/><x:bottom/><x:diagonal/></x:border><x:border><x:left/><x:right/><x:top/><x:bottom style=\"thin\"><x:color rgb=\"FFD9E4EF\"/></x:bottom><x:diagonal/></x:border><x:border><x:left/><x:right/><x:top style=\"thin\"><x:color rgb=\"FFD9E4EF\"/></x:top><x:bottom style=\"thin\"><x:color rgb=\"FFD9E4EF\"/></x:bottom><x:diagonal/></x:border><x:border><x:left/><x:right/><x:top style=\"thin\"><x:color rgb=\"FFD9E4EF\"/></x:top><x:bottom/><x:diagonal/></x:border></x:borders><x:cellStyleXfs count=\"1\"><x:xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf></x:cellStyleXfs><x:cellXfs count=\"49\"><x:xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"2\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"2\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"3\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"4\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"2\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"3\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"2\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"3\" borderId=\"3\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"2\" borderId=\"3\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"2\" borderId=\"4\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"5\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"7\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"4\" borderId=\"5\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"3\" fillId=\"4\" borderId=\"5\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"4\" borderId=\"5\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"6\" fillId=\"4\" borderId=\"5\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"5\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"3\" fillId=\"5\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"5\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"6\" fillId=\"5\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"4\" borderId=\"7\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"3\" fillId=\"4\" borderId=\"7\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"4\" borderId=\"7\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"6\" fillId=\"4\" borderId=\"7\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"6\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"200\" fontId=\"1\" fillId=\"4\" borderId=\"5\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"200\" fontId=\"1\" fillId=\"4\" borderId=\"5\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"200\" fontId=\"1\" fillId=\"5\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"200\" fontId=\"1\" fillId=\"5\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"4\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"3\" fillId=\"4\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"1\" fillId=\"4\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"6\" fillId=\"4\" borderId=\"6\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"7\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"6\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"6\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"6\" borderId=\"3\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"6\" borderId=\"4\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"8\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment vertical=\"center\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"7\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf><x:xf numFmtId=\"0\" fontId=\"5\" fillId=\"7\" borderId=\"3\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><x:alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></x:xf></x:cellXfs><x:cellStyles count=\"1\"><x:cellStyle name=\"Normal\" xfId=\"0\"/></x:cellStyles></x:styleSheet>";
   </script>
 </body>
