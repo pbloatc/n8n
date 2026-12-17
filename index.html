@@ -78,6 +78,15 @@
       gap: 8px;
     }
     .file-list li span.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file-list li { align-items:center; }
+    .file-list li .name { flex:1; min-width:0; }
+    .file-list:empty { margin:0; }
+    .selection { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:12px; font-size:.9rem; color:#174d72; }
+    .remove { color:#9e3030; font:inherit; font-weight:600; cursor:pointer; background:none; border:0; padding:5px; }
+    .remove:hover { text-decoration:underline; }
+    .remove:disabled { opacity:.5; cursor:wait; }
+    #selectionNote { color:var(--error); font-size:.9rem; margin-top:8px; }
+    #selectionNote:empty { margin:0; }
     .hint { font-size: 0.85rem; color: var(--muted); margin-top: 8px; }
     button.submit {
       margin-top: 24px;
@@ -143,10 +152,15 @@
     <form id="resumeForm" novalidate>
       <label for="resumes">Currículums en PDF</label>
       <label class="dropzone" id="dropzone" for="resumes">
-        <div><strong>Haz clic para elegir</strong> o arrastra los archivos PDF aquí</div>
-        <div class="hint">Solo PDF · máx. 25 archivos</div>
+        <div><strong>Agregar PDF</strong> o arrastrar archivos aquí</div>
+        <div class="hint">Puedes agregarlos de uno en uno o en grupos antes de enviar.</div>
         <input type="file" id="resumes" name="resumes" accept=".pdf,application/pdf" multiple>
       </label>
+      <div class="selection">
+        <strong id="pdfCount" aria-live="polite">0 de 25 PDF seleccionados</strong>
+        <button type="button" class="remove" id="clearAll" hidden>Quitar todos</button>
+      </div>
+      <div id="selectionNote" role="status"></div>
       <ul class="file-list" id="fileList"></ul>
 
       <button type="submit" class="submit" id="submitBtn" disabled>Extraer y descargar CSV</button>
@@ -174,6 +188,9 @@
     const input = document.getElementById("resumes");
     const dropzone = document.getElementById("dropzone");
     const fileList = document.getElementById("fileList");
+    const pdfCount = document.getElementById("pdfCount");
+    const clearAll = document.getElementById("clearAll");
+    const selectionNote = document.getElementById("selectionNote");
     const submitBtn = document.getElementById("submitBtn");
     const statusBox = document.getElementById("status");
 
@@ -201,43 +218,76 @@
     }
 
     function setFiles(files) {
-      if(busy)return;
-      limpiarDescargas();
-      selectedFiles=[];
-      renderFileList();
-      hideStatus();
+      if (busy) return;
       const incoming = Array.from(files);
-      const invalid = incoming.filter(f => !isPdf(f));
-
-      if (invalid.length) {
-        showStatus("error", `Solo se permiten archivos PDF. Rechazados: ${invalid.map(f => escapeHtml(f.name)).join(", ")}`);
+      if (!incoming.length) return;
+      if (!cachedData) hideStatus();
+      const key = f => JSON.stringify([f.name, f.size, f.lastModified]);
+      const seen = new Set(selectedFiles.map(key));
+      const added = [], skipped = [], invalid = [];
+      for (const file of incoming) {
+        if (!isPdf(file)) { invalid.push(file.name); continue; }
+        if (seen.has(key(file))) { skipped.push(file.name); continue; }
+        seen.add(key(file));
+        added.push(file);
+      }
+      const space = MAX_FILES - selectedFiles.length;
+      if (added.length > space) {
+        selectionNote.textContent = 'Se conservó tu selección. Puedes agregar hasta ' + space + ' PDF más en este envío. Elige menos archivos o quita algunos de la lista.';
         return;
       }
-      if (incoming.length > MAX_FILES) {
-        showStatus("error", `Seleccionaste ${incoming.length} archivos. El máximo es de ${MAX_FILES} currículums por envío.`);
-        return;
-      }
-
-      selectedFiles = incoming;
+      const notes = [];
+      if (invalid.length) notes.push('Se omitieron archivos que no son PDF (' + invalid.join(', ') + ').');
+      if (skipped.length) notes.push('Ya estaban seleccionados (' + skipped.join(', ') + '). Si son distintos, cambia el nombre de uno.');
+      selectionNote.textContent = notes.join(' ');
+      selectedFiles.push(...added);
       renderFileList();
+      fileList.scrollTop = fileList.scrollHeight;
     }
 
     function renderFileList() {
       fileList.innerHTML = "";
-      selectedFiles.forEach((file) => {
+      selectedFiles.forEach((file, index) => {
         const li = document.createElement("li");
         const name = document.createElement("span");
         name.className = "name";
         name.textContent = file.name;
+        name.title = file.name;
         const size = document.createElement("span");
         size.textContent = `${(file.size / 1024).toFixed(0)} KB`;
-        li.append(name, size);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "remove";
+        remove.textContent = "Quitar";
+        remove.setAttribute("aria-label", "Quitar " + file.name);
+        remove.disabled = busy;
+        remove.addEventListener("click", () => {
+          if (busy) return;
+          selectedFiles.splice(index,1);
+          selectionNote.textContent = "";
+          renderFileList();
+        });
+        li.append(name, size, remove);
         fileList.appendChild(li);
       });
-      submitBtn.disabled = selectedFiles.length === 0;
+      const total = selectedFiles.length;
+      pdfCount.textContent = total + " de " + MAX_FILES + " PDF seleccionados";
+      clearAll.hidden = !total;
+      clearAll.disabled = busy;
+      submitBtn.disabled = busy || !total;
+      submitBtn.textContent = "Extraer y descargar CSV";
     }
 
-    input.addEventListener("change", e => setFiles(e.target.files));
+    clearAll.addEventListener("click", () => {
+      if (busy) return;
+      selectedFiles = [];
+      selectionNote.textContent = "";
+      renderFileList();
+    });
+    input.addEventListener("change", e => {
+      setFiles(e.target.files);
+      e.target.value = "";
+    });
 
     ["dragenter", "dragover"].forEach(evt =>
       dropzone.addEventListener(evt, e => {
@@ -475,7 +525,7 @@ function hacerExcel(plan){
     function bloquear(active){
       busy=active;
       input.disabled=localCsv.disabled=active;
-      submitBtn.disabled=active||selectedFiles.length===0;
+      renderFileList();
       dropzone.setAttribute('aria-disabled',String(active));
     }
     function descargar(blob,name){
@@ -536,6 +586,7 @@ function hacerExcel(plan){
       e.preventDefault();
       if(!selectedFiles.length||busy)return;
       limpiarDescargas();
+      selectionNote.textContent = "";
       bloquear(true);
       const count=selectedFiles.length;
       let seconds=0;
@@ -552,6 +603,8 @@ function hacerExcel(plan){
         const text=await response.text();
         if(/^\s*</.test(text))throw Error('Llegó una página web. Verifica la URL del webhook y el encabezado Content-Type del último nodo.');
         prepararArchivo(text,count);
+        // Solo vaciar tras una respuesta válida. Un error conserva la selección para reintentar.
+        selectedFiles=[];
       }catch(err){
         showStatus('error',err.name==='TypeError'?'No se pudo completar la solicitud. Verifica la conexión con n8n y la dirección pública del webhook.':escapeHtml(err.message));
       }finally{clearInterval(timerInterval);bloquear(false);}
