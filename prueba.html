@@ -151,7 +151,7 @@
     <template id="logoTemplate"><img src="https://jobhunters.org/postulaciones/assets/img/header-jobhunters.png" alt="Job Hunters Logo" class="logo"></template>
     <h1>Extractor de currículums · Prueba</h1>
     <p class="description">
-      Elige hasta 25 PDF. Se procesan uno a uno y se descargan juntos en un CSV con una fila por postulante. Si quieres revisar los datos con filtros y texto ajustado, también puedes descargar una copia en Excel.
+      Elige hasta 25 PDF. Mantén esta pestaña abierta. El estado se consulta cada 10 segundos. Los PDF se procesan uno a uno y se descargan juntos en un CSV con una fila por postulante. Si quieres revisar los datos con filtros y texto ajustado, también puedes descargar una copia en Excel.
     </p>
 
     <form id="resumeForm" novalidate>
@@ -284,7 +284,7 @@
         remove.disabled = busy;
         remove.addEventListener("click", () => {
           if (busy) return;
-          completed.delete(file);
+          completed.delete(file); pendientes.delete(file);
           selectedFiles.splice(index,1);
           selectionNote.textContent = "";
           renderFileList();
@@ -303,7 +303,7 @@
 
     clearAll.addEventListener("click", () => {
       if (busy) return;
-      completed.clear();
+      completed.clear(); pendientes.clear();
       selectedFiles = [];
       selectionNote.textContent = "";
       renderFileList();
@@ -608,6 +608,8 @@ function hacerExcel(plan){
 
     // Solo en memoria mientras la pestaña permanezca abierta.
     const completed=new Map();
+    const pendientes=new Map();
+    const CONSULTA_URL=new URL('consultar-resultado-cv',WEBHOOK_URL).href;
     const pasteData=document.getElementById('buildJSON');
     const recover=document.getElementById('recover');
     const recoveryMsg=document.getElementById('recoveryMsg');
@@ -698,25 +700,64 @@ function hacerExcel(plan){
           showStatus('info','<span class="spinner"></span>PDF '+current+' de '+files.length+' · '+escapeHtml(file.name)+' · <span id="elapsedSeconds">0</span> s');
           const body=new FormData();
           body.append('files',file,file.name);
-          let response,text;
-          try{
-            response=await fetch(WEBHOOK_URL,{method:'POST',body});
-            if(!response.ok)throw Error('HTTP '+response.status+'. Consulta la ejecución en n8n.');
-            text=await response.text();
-          }catch(err){
-            if(err.name!=='TypeError')throw err;
-            throw Error('El navegador no recibió una respuesta completa. Revisa Executions en n8n antes de reenviar este PDF. Si terminó en verde, puedes recuperar el CSV desde Build.');
+          let text;
+          let job=pendientes.get(file);
+          if(!job){
+            const res=await fetch(WEBHOOK_URL,{method:'POST',body,cache:'no-store',redirect:'error',credentials:'omit'}).catch(()=>{throw Error('No se recibió la confirmación. Revisa Executions antes de reenviar el PDF.');});
+            if(!res.ok)throw Error('HTTP '+res.status+' al enviar. Revisa Executions antes de repetir.');
+            const raw=await res.text();
+            if(res.status===202){
+              const ack=JSON.parse(raw);
+              if(!ack.solicitud_id||!ack.token)throw Error('Confirmación incompleta. Revisa Responder Solicitud.');
+              job={solicitud_id:ack.solicitud_id,token:ack.token};
+              pendientes.set(file,job);
+            }else if(raw.trimStart().startsWith('{')||raw.trimStart().startsWith('<')){
+              throw Error('Respuesta inesperada. Revisa Responder Solicitud en n8n.');
+            }else text=raw;
           }
-          if(/^\s*</.test(text))throw Error('Llegó una página web. Revisa el webhook y el encabezado Content-Type.');
+          if(job){
+            const fin=Date.now()+3600000;
+            let errores=0;
+            while(Date.now()<fin){
+              await new Promise(resolve=>setTimeout(resolve,10000));
+              const ctrl=new AbortController();
+              const timeout=setTimeout(()=>ctrl.abort(),25000);
+              let result;
+              try{
+                const res=await fetch(CONSULTA_URL,{method:'POST',body:new URLSearchParams(job),credentials:'omit',redirect:'error',cache:'no-store',signal:ctrl.signal});
+                if(res.status===400||res.status===403){
+                  result={estado:'error'};
+                }else{
+                  if(!res.ok)throw Error();
+                  result=await res.json();
+                  if(!['completado','procesando','error'].includes(result?.estado))throw Error();
+                }
+                errores=0;
+              }catch{
+                if(++errores>=4)throw Error('Consulta interrumpida. Pulsa Extraer y descargar CSV para retomar sin volver a subir este PDF.');
+                continue;
+              }finally{clearTimeout(timeout);}
+              if(result.estado==='error'){
+                pendientes.delete(file);
+                throw Error('La solicitud falló o caducó. Revisa Executions antes de repetir.');
+              }
+              if(result.estado==='completado'){
+                if(typeof result.csv!=='string'||!result.csv)throw Error('Resultado sin CSV. Revisa Guardar Resultado CSV.');
+                text=result.csv;
+                break;
+              }
+            }
+            if(!text)throw Error('Ha pasado una hora. Pulsa Extraer y descargar CSV para continuar consultando sin reenviar el PDF.');
+          }
           const data=leerCSV(text);
           if(data.length!==2)throw Error('Se esperaba una sola fila de datos para este PDF. Revisa Build.');
-          completed.set(file,data);
+          completed.set(file,data); pendientes.delete(file);
           renderFileList();
         }
         const merged=combine(files.map(file=>completed.get(file)));
         prepararArchivo(csvTable(merged),files.length);
         selectedFiles=[];
-        completed.clear();
+        completed.clear(); pendientes.clear();
       }catch(err){
         const n=files.filter(f=>completed.has(f)).length;
         showStatus('error','PDF '+current+' de '+files.length+'. '+escapeHtml(err.message)+' Completados: '+n+'. Mantén esta pestaña abierta para conservar los resultados.');
