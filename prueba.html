@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Extractor de currículums · Prueba</title>
+  <title>Extractor de currículums</title>
   <style>
     :root {
       --bg: #f4f6fb;
@@ -146,26 +146,23 @@
   <main class="card">
     <div id="brand" class="brand">JOB HUNTERS</div>
     <template id="logoTemplate"><img src="https://jobhunters.org/postulaciones/assets/img/header-jobhunters.png" alt="Job Hunters Logo" class="logo"></template>
-    <h1>Extractor de currículums · Prueba</h1>
+    <h1>Extractor de currículums</h1>
     <p class="description">
-      Elige hasta 25 PDF y mantén esta pestaña abierta durante el envío. Cada archivo se procesa por separado. Consulta los resultados en Google Sheets, documento minero, Hoja 1.
+      Envía un solo PDF a la vez. Antes de enviar otro, confirma que el candidato aparezca en Google Sheets, en la Hoja 1 del documento minero.
     </p>
 
     <form id="resumeForm" novalidate>
-      <label for="resumes">Currículums en PDF</label>
+      <label for="resumes">Currículum en PDF</label>
       <label class="dropzone" id="dropzone" for="resumes">
-        <div><strong>Agregar PDF</strong> o arrastrar archivos aquí</div>
-        <div class="hint">Puedes agregarlos de uno en uno o en grupos antes de enviar.</div>
-        <input type="file" id="resumes" name="resumes" accept=".pdf,application/pdf" multiple>
+        <div><strong>Seleccionar PDF</strong> o arrastrarlo aquí</div>
+        <input type="file" id="resumes" name="resumes" accept=".pdf,application/pdf">
       </label>
       <div class="selection">
-        <strong id="pdfCount" aria-live="polite">0 de 25 PDF seleccionados</strong>
-        <button type="button" class="remove" id="clearAll" hidden>Quitar todos</button>
+        <strong id="pdfCount" style="overflow-wrap:anywhere" aria-live="polite"></strong>
+        <button type="button" class="remove" id="clearAll" hidden>Quitar</button>
       </div>
-      <div id="selectionNote" role="status"></div>
-      <ul class="file-list" id="fileList"></ul>
 
-      <button type="submit" class="submit" id="submitBtn" disabled>Enviar currículums</button>
+      <button type="submit" class="submit" id="submitBtn" disabled>Enviar currículum</button>
     </form>
 
     <div id="status" class="status" role="status" aria-live="polite"></div>
@@ -180,126 +177,20 @@
     }
     // ==== CONFIGURAR AQUÍ ====
     const WEBHOOK_URL = "https://gladly-backside-carded.ngrok-free.dev/webhook/extractor-cv-segmentado";
-    const MAX_FILES = 25;
     // =========================
 
     const form = document.getElementById("resumeForm");
     const input = document.getElementById("resumes");
     const dropzone = document.getElementById("dropzone");
-    const fileList = document.getElementById("fileList");
     const pdfCount = document.getElementById("pdfCount");
     const clearAll = document.getElementById("clearAll");
-    const selectionNote = document.getElementById("selectionNote");
     const submitBtn = document.getElementById("submitBtn");
     const statusBox = document.getElementById("status");
-
-    let busy=false;
-    const results=new Map();
-    let selectedFiles = [];
-
     function showStatus(type, html) {
       statusBox.className = `status show ${type}`;
       statusBox.textContent = html;
     }
 
-    function hideStatus() {
-      statusBox.className = "status";
-      statusBox.innerHTML = "";
-    }
-
-
-    function isPdf(file) {
-      return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-    }
-
-    function setFiles(files) {
-      if (busy) return;
-      const incoming = Array.from(files);
-      if (!incoming.length) return;
-      hideStatus();
-      const key = f => JSON.stringify([f.name, f.size, f.lastModified]);
-      const seen = new Set(selectedFiles.map(key));
-      const added = [], skipped = [], invalid = [];
-      for (const file of incoming) {
-        if (!isPdf(file)) { invalid.push(file.name); continue; }
-        if (seen.has(key(file))) { skipped.push(file.name); continue; }
-        seen.add(key(file));
-        added.push(file);
-      }
-      const space = MAX_FILES - selectedFiles.length;
-      if (added.length > space) {
-        selectionNote.textContent = 'Se conservó tu selección. Puedes agregar hasta ' + space + ' PDF más en este envío. Elige menos archivos o quita algunos de la lista.';
-        return;
-      }
-      const notes = [];
-      if (invalid.length) notes.push('Se omitieron archivos que no son PDF (' + invalid.join(', ') + ').');
-      if (skipped.length) notes.push('Ya estaban seleccionados (' + skipped.join(', ') + '). Si son distintos, cambia el nombre de uno.');
-      selectionNote.textContent = notes.join(' ');
-      selectedFiles.push(...added);
-      renderFileList();
-      fileList.scrollTop = fileList.scrollHeight;
-    }
-
-    function renderFileList() {
-      fileList.innerHTML = "";
-      selectedFiles.forEach((file, index) => {
-        const li = document.createElement("li");
-        const name = document.createElement("span");
-        name.className = "name";
-        name.textContent = file.name;
-        name.title = file.name;
-        const size = document.createElement("span");
-        size.textContent = results.get(file) || `${(file.size / 1024).toFixed(0)} KB`;
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "remove";
-        remove.textContent = "Quitar";
-        remove.setAttribute("aria-label", "Quitar " + file.name);
-        remove.disabled = busy;
-        remove.addEventListener("click", () => {
-          if (busy) return;
-          results.delete(file); hideStatus();
-          selectedFiles.splice(index,1);
-          selectionNote.textContent = "";
-          renderFileList();
-        });
-        li.append(name, size, remove);
-        fileList.appendChild(li);
-      });
-      const total = selectedFiles.length;
-      pdfCount.textContent = total + " de " + MAX_FILES + " PDF seleccionados";
-      clearAll.hidden = !total;
-      clearAll.disabled = busy;
-      submitBtn.disabled = busy || !selectedFiles.some(f=>!results.has(f));
-    }
-
-    clearAll.addEventListener("click", () => {
-      if (busy) return;
-      results.clear(); hideStatus();
-      selectedFiles = [];
-      selectionNote.textContent = "";
-      renderFileList();
-    });
-    input.addEventListener("change", e => {
-      setFiles(e.target.files);
-      e.target.value = "";
-    });
-
-    ["dragenter", "dragover"].forEach(evt =>
-      dropzone.addEventListener(evt, e => {
-        e.preventDefault();
-        dropzone.classList.add("dragover");
-      })
-    );
-    ["dragleave", "drop"].forEach(evt =>
-      dropzone.addEventListener(evt, e => {
-        e.preventDefault();
-        dropzone.classList.remove("dragover");
-      })
-    );
-    dropzone.addEventListener("drop", e => {
-      if (e.dataTransfer.files.length) setFiles(e.dataTransfer.files);
-    });
     async function enviar(file) {
       const controller = new AbortController();
       const timer = setTimeout(()=>controller.abort(),120000);
@@ -320,31 +211,49 @@
       }
     }
 
-    form.addEventListener('submit',async event=>{
-      event.preventDefault();
-      if (busy) return;
-      const pending=selectedFiles.filter(f=>!results.has(f));
-      if (!pending.length) return;
-      busy=true;
-      input.disabled=true;
-      try {
-        for (const [i,file] of pending.entries()) {
-          results.set(file,'Enviando…');
-          renderFileList();
-          showStatus('info','Enviando PDF '+(i+1)+' de '+pending.length+' · '+file.name);
-          results.set(file,await enviar(file));
-        }
-      } finally {
-        busy=false;
-        input.disabled=false;
-        renderFileList();
+    let file=null, busy=false, sent=false;
+    function select(files){
+      if(busy || sent) return;
+      file=null;
+      statusBox.className='status';
+      statusBox.textContent='';
+      if(files.length>1) showStatus('error','Selecciona un solo PDF por envío.');
+      else if(files.length){
+        const f=files[0];
+        if(!f.size || !/\.pdf$/i.test(f.name)) showStatus('error','Elige un PDF válido que no esté vacío.');
+        else file=f;
       }
-      const count=selectedFiles.filter(f=>results.get(f)==='Recibido').length;
-      const ok=count===selectedFiles.length;
-      showStatus(ok?'success':'info','n8n confirmó la recepción de '+count+' de '+selectedFiles.length+
-        ' PDF. '+(ok?'El procesamiento puede continuar. Revisa los registros en minero → Hoja 1.':
-        'Revisa los archivos sin confirmación en n8n y Google Sheets antes de reenviarlos.'));
-    });
+      pdfCount.textContent=file ? file.name : '';
+      clearAll.hidden=!file;
+      submitBtn.disabled=!file;
+    }
+    clearAll.onclick=()=>{
+      if(busy) return;
+      sent=false;
+      input.disabled=false;
+      dropzone.setAttribute('aria-disabled','false');
+      clearAll.textContent='Quitar';
+      submitBtn.textContent='Enviar currículum';
+      select([]);
+    };
+    input.onchange=()=>{select(input.files);input.value='';};
+    dropzone.ondragover=e=>{e.preventDefault();};
+    dropzone.ondrop=e=>{e.preventDefault();select(e.dataTransfer.files);};
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(!file || busy || sent) return;
+      busy=input.disabled=submitBtn.disabled=clearAll.disabled=true;
+      dropzone.setAttribute('aria-disabled','true');
+      submitBtn.textContent='Enviando…';
+      showStatus('info','Mantén abierta esta pestaña durante el envío.');
+      const result=await enviar(file);
+      sent=true;
+      busy=clearAll.disabled=false;
+      clearAll.textContent='Nuevo envío';
+      submitBtn.textContent=result;
+      if(result==='Recibido') showStatus('success','PDF recibido por n8n. Espera a que aparezca en Google Sheets antes de iniciar otro envío.');
+      else showStatus('error','No se pudo confirmar la recepción. Revisa n8n y Google Sheets antes de volver a enviar el PDF.');
+    };
   </script>
 </body>
 </html>
